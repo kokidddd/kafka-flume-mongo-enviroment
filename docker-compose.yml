@@ -1,0 +1,102 @@
+version: '3'
+
+services:
+  zookeeper:
+    image: zookeeper:latest
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    networks:
+      - kafka-net
+
+  kafka-producer:
+    build: ./kafka
+    container_name: kafka-producer
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: INSIDE://0.0.0.0:9093,OUTSIDE://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: INSIDE://kafka-producer:9093,OUTSIDE://192.168.65.254:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INSIDE:PLAINTEXT,OUTSIDE:PLAINTEXT
+      KAFKA_LISTENER_NAMES: INSIDE,OUTSIDE
+      KAFKA_INTER_BROKER_LISTENER_NAME: INSIDE
+      KAFKA_CONFLUENT_SUPPORT_METRICS_ENABLE: "false"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    command: >
+       sh -c "/scripts/wait-for-it.sh zookeeper 2181 -- /usr/bin/start-kafka.sh && 
+         kafka-topics.sh --create --bootstrap-server kafka-producer:9093 --replication-factor 1 --partitions 1 --topic connect-configs && 
+         kafka-topics.sh --create --bootstrap-server kafka-producer:9093 --replication-factor 1 --partitions 1 --topic connect-offsets && 
+         kafka-topics.sh --create --bootstrap-server kafka-producer:9093 --replication-factor 1 --partitions 1 --topic connect-status && 
+         kafka-topics.sh --create --bootstrap-server kafka-producer:9093 --replication-factor 1 --partitions 1 --topic my-topic && 
+         tail -f /dev/null"
+    networks:
+      - kafka-net
+    depends_on:
+      - zookeeper
+    volumes:
+      - ./kafka/wait-for-it.sh:/scripts/wait-for-it.sh
+    healthcheck:
+      test: ["CMD", "nc", "-z", "kafka-producer", "9093"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  kafka-consumer:
+    build: ./kafka
+    container_name: kafka-consumer
+    environment:
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_BOOTSTRAP_SERVERS: kafka-producer:9093
+      KAFKA_LISTENERS: INSIDE://0.0.0.0:9093,OUTSIDE://0.0.0.0:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INSIDE:PLAINTEXT,OUTSIDE:PLAINTEXT
+      KAFKA_LISTENER_NAMES: INSIDE,OUTSIDE
+      KAFKA_INTER_BROKER_LISTENER_NAME: INSIDE
+      KAFKA_CONFLUENT_SUPPORT_METRICS_ENABLE: "false"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    command: >
+        sh -c "tail -f /dev/null"
+    networks:
+      - kafka-net
+    depends_on:
+      - zookeeper
+      - kafka-producer
+    volumes:
+      - ./kafka/wait-for-it.sh:/scripts/wait-for-it.sh
+    healthcheck:
+      test: ["CMD", "nc", "-z", "kafka-consumer", "9093"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+  
+  mongodb:
+    image: mongo:latest
+    container_name: mongodb
+    restart: always
+    ports:
+      - "27018:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: 12345678
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - kafka-net
+
+  flume:
+    build: ./flume
+    container_name: flume
+    entrypoint: ["/opt/flume/start-flume.sh", "mongo-kafka"] 
+    volumes:
+      - ./flume/agents:/opt/flume/conf/agents
+      - ./flume/flume-ng-mongodb-sink/target/flume-ng-mongodb-sink-1.0.0-SNAPSHOT-jar-with-dependencies.jar:/opt/flume/lib/flume-ng-mongodb-sink-1.0.0.jar
+      - ./flume/scripts/start-flume.sh:/opt/flume/start-flume.sh
+    networks:
+      - kafka-net
+
+volumes:
+  mongo-data:
+
+networks:
+  kafka-net:
+    driver: bridge
